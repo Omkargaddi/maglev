@@ -726,3 +726,33 @@ func TestGetVehicleForTrip_UsesReadMemo(t *testing.T) {
 
 	assert.Equal(t, 2, counter.count, "the trip once, then its block's trips")
 }
+
+// cancelOnNowClock cancels a context the first time the manager reads the
+// time. The first read is logFeedExpiry at the end of ReloadStatic, so the
+// static load succeeds and the query after it sees a canceled context.
+type cancelOnNowClock struct {
+	cancel context.CancelFunc
+}
+
+func (c cancelOnNowClock) Now() time.Time {
+	c.cancel()
+	return time.Now()
+}
+
+func TestInitGTFSManagerClosesDBWhenListingAgenciesFails(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	dbPath := filepath.Join(t.TempDir(), "gtfs.db")
+
+	manager, err := InitGTFSManager(ctx, Config{
+		GtfsURL:      models.GetFixturePath(t, "raba.zip"),
+		GTFSDataPath: dbPath,
+		Clock:        cancelOnNowClock{cancel: cancel},
+	})
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.NotContains(t, err.Error(), "failed to load GTFS data", "the static load should succeed")
+	assert.Nil(t, manager)
+	// SQLite removes the WAL file when the last connection to the database closes.
+	assert.NoFileExists(t, dbPath+"-wal", "InitGTFSManager left the database open")
+}
